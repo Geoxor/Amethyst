@@ -5,7 +5,6 @@ import FileSaver from "file-saver";
 import { md5 } from "js-md5";
 import mime from "mime-types";
 import * as mm from "music-metadata";
-import { MusicBrainzApi } from "musicbrainz-api";
 import { ref } from "vue";
 
 import type { Amethyst } from "@/amethyst.js";
@@ -13,14 +12,9 @@ import { amethyst, favoriteTracks } from "@/amethyst.js";
 import { useInspector } from "@/components/Inspector/index.js";
 import { saveArrayBufferToFile } from "@/logic/dom.js";
 import { convertDfpwm } from "@/logic/encoding.js";
+import { findReleaseId } from "@/logic/musicbrainz.js";
 
 import { MediaSourceType } from "./MediaSource/index.js";
-
-const mbApi = new MusicBrainzApi({
-  appName: "Amethyst",
-  appVersion: "2.0.7",
-  appContactInfo: "todo@example.com",
-});
 
 export const trackContextMenuOptions = (track: Track) => ([
   { title: "track.context_menu.play", icon: "ic:round-play-arrow", action: () => amethyst.player.play(track) },
@@ -151,31 +145,22 @@ export class Track {
       : this.sourceType == MediaSourceType.Jellyfin
         ? this.jellyfinTrackId
         : undefined;
-    const amfPath = window.path.join(this.amethyst.APPDATA_PATH || "", "/amethyst/Metadata Cache", (remoteTrackId ?? this.getFilename()) + ".amf");
+    // Files in different folders can have the same filename, so local files are identified by their full path
+    const amfPath = window.path.join(this.amethyst.APPDATA_PATH || "", "/amethyst/Metadata Cache", (remoteTrackId ?? md5(this.absolutePath)) + ".amf");
     return absolute ? amfPath : `file://${amfPath}`;
   }
 
-  private async isCached() {
+  /**
+   * @returns The cached data, or undefined if there is none or if it can't be used
+   */
+  private async readCache(): Promise<{ cover?: string; metadata?: IMetadata } | undefined> {
     try {
-      await window.fs.stat(this.getCachePath(true));
-      return true;
+      const cache = JSON.parse(await window.fs.readFile(this.getCachePath(true), "utf8"));
+      return this.isRemoteSource() || cache.metadata ? cache : undefined;
     }
     catch (error) {
-      return false;
-    }
-  }
-
-  private async fetchCache() {
-    const data = await window.fs.readFile(this.getCachePath(true), "utf8");
-    try {
-      return await JSON.parse(data.trim());
-    }
-    catch (error) {
-      if (error instanceof SyntaxError) {
-        console.log("Fixing malformed metadata cache file due to interruption during I/O operation");
-        await this.fetchAsyncData(true);
-        return null;
-      }
+      // Not cached yet, or malformed due to an interruption while writing
+      return undefined;
     }
   }
 
@@ -189,7 +174,7 @@ export class Track {
   public getCoverByFace(face = 0) {
     const picture = this.metadata.data?.common.picture?.[face];
     if (!picture) return;
-    return URL.createObjectURL(new Blob([new Uint8Array(picture.data)], { type: picture.type }));
+    return URL.createObjectURL(new Blob([new Uint8Array(picture.data)], { type: picture.format }));
   }
 
   /**
@@ -206,7 +191,7 @@ export class Track {
         const buffer = new Uint8Array(await response.arrayBuffer());
         const { format, common } = await mm.parseBuffer(buffer, undefined);
         const size = buffer.length;
-        return { format, common, size } as IMetadata;
+        return { format, common, size };
       default:
         return Promise.reject();
     }
@@ -269,14 +254,20 @@ export class Track {
   /**
    * Fetches the resized cover art in base64
    */
-  private fetchCover = async (force = false, cover: string) => {
+  private fetchCover = async (force = false, cover: string | undefined) => {
     if (!force) {
       this.cover.data = cover;
       this.cover.state = LoadStatus.Loaded;
       return this.cover.data;
     }
-    const data = await this.readCover();
-    this.cover.data = data ? `data:image/webp;base64,${data}` : undefined;
+    try {
+      const data = await this.readCover();
+      this.cover.data = data ? `data:image/webp;base64,${data}` : undefined;
+    }
+    catch (error) {
+      console.log(error, this.absolutePath);
+      this.cover.data = undefined;
+    }
     this.cover.state = LoadStatus.Loaded;
     return this.cover.data;
   };
@@ -286,48 +277,39 @@ export class Track {
    * Doesn't touch `coverUrl` - purely resolves and returns, so callers decide what to do with it.
    */
   private async resolveMusicBrainzCoverUrl(): Promise<string> {
-    let muid = this.metadata.data?.common.musicbrainz_albumid ?? "";
+    const common = this.metadata.data?.common;
 
-    if (!muid) {
-      // Prefer the track's own fields (set directly by remote sources like Subsonic/Jellyfin,
-      // which never populate `metadata`) over raw tag metadata, falling back between the two.
-      let artist = this.getArtistsFormatted() ?? this.metadata.data?.common.artist ?? "";
-      let album = this.getAlbum() ?? this.metadata.data?.common.album ?? this.getTitle() ?? this.metadata.data?.common.title ?? "";
+    // Prefer the track's own fields (set directly by remote sources like Subsonic/Jellyfin,
+    // which never populate `metadata`) over raw tag metadata, falling back between the two.
+    // A release is credited to its album artist, which isn't necessarily every artist on the track.
+    let artist = common?.albumArtist ?? this.getArtists()?.[0] ?? "";
+    let album = this.getAlbum() ?? this.getTitle() ?? "";
 
-      // If missing artist or album, try parsing filename
-      if (!artist || !album) {
-        const fileWithExt = this.absolutePath?.split(/[/\\]/).pop() ?? "";
-        const fname = fileWithExt.replace(/\.[^/.]+$/, "");
+    // If missing artist or album, try parsing filename
+    if (!artist || !album) {
+      const fileWithExt = this.absolutePath?.split(/[/\\]/).pop() ?? "";
+      const fname = fileWithExt.replace(/\.[^/.]+$/, "");
 
-        if (fname.includes(" - ")) {
-          const [left, right] = fname.split(" - ");
-          artist ||= left.trim();
-          album ||= right.trim();
-        }
-        else {
-          album ||= fname;
-        }
+      if (fname.includes(" - ")) {
+        const [left, right] = fname.split(" - ");
+        artist ||= left.trim();
+        album ||= right.trim();
       }
-
-      let queryString = `release:${album}`;
-      if (artist)
-        queryString = `artist:${artist} AND ${queryString}`;
-
-      const result = await mbApi.search("release", {
-        query: queryString,
-      });
-
-      if (!result.count) return "";
-
-      const [topResult] = result.releases;
-      muid = topResult.id;
+      else {
+        album ||= fname;
+      }
     }
 
     try {
+      const muid = common?.mbReleaseId ?? await findReleaseId(album, artist);
+      if (!muid) return "";
+
       const response = await fetch(`https://coverartarchive.org/release/${muid}/front-500`);
       if (response.ok) return response.url;
     }
-    catch {}
+    catch (error) {
+      console.warn("Failed to look up a cover on MusicBrainz:", error);
+    }
 
     return "";
   }
@@ -363,13 +345,8 @@ export class Track {
     this.isLoaded.value = false;
     this.isLoading.value = true;
 
-    const isCached = await this.isCached();
-    force = !isCached ? true : force;
-
-    let cachedData: any = {};
-    if (!force) {
-      cachedData = await this.fetchCache();
-    }
+    const cachedData = force ? undefined : await this.readCache();
+    force = !cachedData;
 
     // Generate analytics entry if it doesn't exist (reverse compatability with old versions)
     const analytics = this.uuid ? this.amethyst.analytics.trackAnalytics.value[this.uuid] : undefined;
@@ -382,7 +359,7 @@ export class Track {
     }
 
     if (this.sourceType != MediaSourceType.Subsonic && this.sourceType != MediaSourceType.Jellyfin) {
-      const [cover, metadata] = await Promise.all([this.fetchCover(force, cachedData.cover), this.fetchMetadata(force, cachedData.metadata)]);
+      const [cover, metadata] = await Promise.all([this.fetchCover(force, cachedData?.cover), this.fetchMetadata(force, cachedData?.metadata)]);
 
       if (metadata) {
         metadata.common.picture = [];
@@ -391,6 +368,8 @@ export class Track {
 
     if (force && this.amethyst.getCurrentPlatform() == "desktop") {
       window.fs.writeFile(this.getCachePath(true), JSON.stringify({
+        cover: this.cover.data,
+        metadata: this.metadata.data,
         sourceType: this.sourceType,
         coverUrl: this.coverUrl,
         title: this.title,
@@ -509,7 +488,7 @@ export class Track {
   }
 
   public getTrackNumber() {
-    return this.trackNumber || this.getMetadata()?.common.track.no;
+    return this.trackNumber || this.getMetadata()?.common.trackNumber;
   }
 
   public getBarcode() {
@@ -517,11 +496,11 @@ export class Track {
   }
 
   public getLabel() {
-    return this.getMetadata()?.common.label;
+    return this.getMetadata()?.common.labels;
   }
 
   public getISRC() {
-    return this.getMetadata()?.common.isrc;
+    return this.getMetadata()?.common.isrcs;
   }
 
   public getCopyright() {
@@ -529,7 +508,7 @@ export class Track {
   }
 
   public getGenre() {
-    return this.getMetadata()?.common.genre?.sort();
+    return this.getMetadata()?.common.genres?.sort();
   }
 
   public getGenreFormatted() {
@@ -541,7 +520,7 @@ export class Track {
   }
 
   public getDiskNumber() {
-    return this.discNumber || this.getMetadata()?.common.disk.no;
+    return this.discNumber || this.getMetadata()?.common.discNumber;
   }
 
   public getYear() {
@@ -581,7 +560,8 @@ export class Track {
   }
 
   public getArtists() {
-    return this.artists || this.getMetadata()?.common.artists;
+    const common = this.getMetadata()?.common;
+    return this.artists || (common && mm.getArtists(common));
   }
 
   public getAlbum() {
