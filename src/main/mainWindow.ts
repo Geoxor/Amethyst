@@ -125,8 +125,9 @@ export class MainWindow {
 
   public async getCover(path: string): Promise<Buffer | undefined> {
     const { Metadata } = await import("./metadata.js");
+    const { selectCover } = await import("music-metadata");
     const meta = await Metadata.getMetadata(path);
-    const buffer = meta?.common.picture?.[0].data;
+    const buffer = selectCover(meta?.common.picture)?.data;
     return buffer ? Buffer.from(buffer) : undefined;
   }
 

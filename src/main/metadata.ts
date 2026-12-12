@@ -6,8 +6,7 @@ import type { IMetadata } from "../shared/types.js";
 export class Metadata {
   public static async getMetadata(path?: string): Promise<IMetadata | undefined> {
     if (!path) return;
-    const file = await fs.promises.readFile(path);
-    const { common, format } = await mm.parseBuffer(file);
-    return { common, format, size: file.buffer.byteLength };
+    const [{ common, format }, { size }] = await Promise.all([mm.parseFile(path), fs.promises.stat(path)]);
+    return { common, format, size };
   }
 }
