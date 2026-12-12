@@ -402,7 +402,7 @@ export class Amethyst extends AmethystBackend {
         const currentTitle = track?.getTitleFormatted();
         const currentArtist = track?.getArtistsFormatted();
         const currentDuration = Math.fround(track?.getDurationSeconds() ?? 0);
-        const musicBrainzTrackId = track?.metadata.data?.common.musicbrainz_trackid;
+        const musicBrainzTrackId = track?.metadata.data?.common.mbRecordingId;
         if (currentTitle != null && currentArtist != null && currentDuration > 0) {
           amethyst.lastfm.updateNowPlaying(currentTitle, currentArtist, currentDuration, musicBrainzTrackId);
         }

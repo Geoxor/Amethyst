@@ -17,7 +17,7 @@ export type LoadState<T> = {
 
 export interface IMetadata {
   format: IFormat;
-  common: ICommonTagsResult & { [key: string]: any };
+  common: ICommonTagsResult;
   size: number;
 }
 
