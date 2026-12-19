@@ -61,19 +61,29 @@ export class Queue {
     else {
       // load saved queue from local storage, built up front and added in one batch so
       // restoring a large queue doesn't re-serialize the whole list to storage per track
-      const tracks = this.savedQueue.value.map((item) => {
-        const track = new Track(this.amethyst, item.path);
+      const rawEntries: unknown[] = Array.isArray(this.savedQueue.value) ? this.savedQueue.value : [];
+      const tracks: Track[] = [];
 
-        if (item.type == MediaSourceType.Subsonic) {
-          track.sourceType = MediaSourceType.Subsonic;
+      for (const item of rawEntries) {
+        const path = typeof item === "string"
+          ? item
+          : (item && typeof item === "object" && "path" in item ? (item as { path?: unknown }).path : undefined);
+        if (typeof path !== "string" || path.length === 0) continue;
+
+        const track = new Track(this.amethyst, path);
+
+        if (item && typeof item === "object" && "type" in item) {
+          const sourceType = (item as { type?: unknown }).type;
+          if (sourceType == MediaSourceType.Subsonic) {
+            track.sourceType = MediaSourceType.Subsonic;
+          }
+          if (sourceType == MediaSourceType.Jellyfin) {
+            track.sourceType = MediaSourceType.Jellyfin;
+          }
         }
 
-        if (item.type == MediaSourceType.Jellyfin) {
-          track.sourceType = MediaSourceType.Jellyfin;
-        }
-
-        return track;
-      });
+        tracks.push(track);
+      }
 
       this.add(tracks);
     }
