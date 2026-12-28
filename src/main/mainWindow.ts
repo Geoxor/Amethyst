@@ -15,7 +15,7 @@ import path from "path";
 import { ALLOWED_AUDIO_EXTENSIONS } from "../shared/constants.js";
 import { Discord } from "./discord.js";
 import { getWindow, IS_DEV, store } from "./main.js";
-import { __dirname } from "./utility.js";
+import { __dirname, scanFolderSync } from "./utility.js";
 
 ipcMain.handle("get-branch-name", () => {
   // @ts-ignore
@@ -222,33 +222,7 @@ export class MainWindow {
     inputPath: string,
     filters: Electron.FileFilter[],
   ): Promise<string[]> {
-    const result: string[] = [];
-
-    function recurse(currentPath: string): void {
-      const files = fs.readdirSync(currentPath);
-
-      files.forEach((file) => {
-        const filePath = path.join(currentPath, file);
-        const stat = fs.statSync(filePath);
-
-        if (stat.isDirectory()) {
-          recurse(filePath); // Recurse into subdirectories
-        }
-        else {
-          // Check if the file matches any of the specified filters
-          if (
-            filters.some((filter) =>
-              filter.extensions.some((ext) => file.endsWith(`.${ext}`)),
-            )
-          ) {
-            result.push(filePath);
-          }
-        }
-      });
-    }
-
-    recurse(inputPath);
-    return result;
+    return scanFolderSync(inputPath, filters);
   }
 
   private setIpcEvents(): void {
@@ -368,6 +342,7 @@ export class MainWindow {
         const watcher = chokidar.watch(path, {
           persistent: true,
           ignoreInitial: true,
+          followSymlinks: false,
           ignored: (path, stats) =>
             (stats?.isFile() && !ALLOWED_AUDIO_EXTENSIONS.some((allowedExt) => path.endsWith(allowedExt))) || false,
         });

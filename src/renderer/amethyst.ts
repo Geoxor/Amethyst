@@ -21,6 +21,7 @@ import { State } from "@/state.js";
 
 import { registerCommand } from "./components/CommandPalette/registry.js";
 import { getThemeColorHex } from "./logic/color.js";
+import { scanFolderForAudioFiles } from "./logic/folderScan.js";
 import { MediaSourceType } from "./logic/MediaSource/index.js";
 import { MediaSourceManager } from "./logic/MediaSource/MediaSourceManager.js";
 import { router } from "./router.js";
@@ -279,24 +280,7 @@ export class AmethystBackend extends EventEmitter<WindowEvents> {
   };
 
   private scanFolderForFiles = async (path: string) => {
-    const files = await window.fs.readdir(path);
-    const result: string[] = [];
-
-    for (const file of files) {
-      const fullPath = window.path.join(path, file);
-
-      // Attempt to read the path as a folder
-      try {
-        await window.fs.access(fullPath);
-        result.push(...await this.scanFolderForFiles(fullPath));
-      }
-      catch (_) {
-        if (ALLOWED_AUDIO_EXTENSIONS.some((extension) => file.endsWith(extension)))
-          result.push(fullPath);
-      }
-    }
-
-    return result;
+    return scanFolderForAudioFiles(path, window.fs, window.path.join, ALLOWED_AUDIO_EXTENSIONS);
   };
 }
 
@@ -634,23 +618,8 @@ export class Amethyst extends AmethystBackend {
         try {
           await window.fs.access(droppedPath);
           // recursive for folders within folders, use window.fs is fs.promises
-          const recursiveReadDir = async (path: string) => {
-            const files = await window.fs.readdir(path);
-            for (const file of files) {
-              const filePath = window.path.join(path, file);
-              // try to check if it's a folder
-              try {
-                await window.fs.access(filePath);
-                await recursiveReadDir(filePath);
-              }
-              catch (error) {
-                // Not a folder so add it as a file
-                amethyst.player.queue.add([filePath].filter(filteredAllowedAudioExtensions));
-              }
-            }
-          };
-
-          await recursiveReadDir(droppedPath);
+          const found = await scanFolderForAudioFiles(droppedPath, window.fs, window.path.join, ALLOWED_AUDIO_EXTENSIONS);
+          if (found.length > 0) amethyst.player.queue.add(found);
         }
         catch (error) {
           this.isLoading.value = false;
